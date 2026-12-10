@@ -11,6 +11,7 @@ from gui.graph_canvas import GraphCanvas
 from gui.ui_components.language_switcher import LanguageSwitcher
 from gui.ui_components.theme_switcher import ThemeSwitcher
 from gui.ui_components.stats_display import StatsDisplay
+from gui.ui_components.git_toolbar import GitToolbar
 from gui.repo_manager import RepositoryManager
 from auth.git_credentials import redact_secrets
 from utils.logging_config import get_logger
@@ -160,6 +161,9 @@ class MainWindow:
         # Přidat window resize binding pro automatické přepočítání pozice přepínačů
         self.root.bind('<Configure>', self._on_window_resize)
 
+        # Zavření okna: dočasný klon s nenahranou prací se nejdřív zeptá
+        self.root.protocol('WM_DELETE_WINDOW', self.on_window_close)
+
     def _on_window_resize(self, event):
         """Called when window is resized - updates positions of switchers."""
         # Aktualizovat pouze pokud je resize na root window (ne na child widgetech)
@@ -295,10 +299,15 @@ class MainWindow:
         self.close_button = ttk.Button(
             self.header_frame,
             text=t('close_repo'),
-            command=self.show_repository_selection,
+            command=self.close_repository_clicked,
             width=15
         )
         self.close_button.grid(row=0, column=2, sticky='e', padx=(10, 0))
+
+        # Lišta operací (Změny, Větev, Pull, Push) pod názvem repozitáře
+        self.git_toolbar = GitToolbar(self)
+        self.git_toolbar.create_ui(self.header_frame).grid(
+            row=1, column=0, columnspan=3, sticky='ew', pady=(8, 0))
 
         self.content_frame = ttk.Frame(self.main_frame)
         self.content_frame.grid(row=2, column=0, sticky='nsew')
@@ -312,6 +321,7 @@ class MainWindow:
         self.drag_drop_frame.grid(row=0, column=0, sticky='nsew')
 
         self.graph_canvas = GraphCanvas(self.content_frame, on_drop_callback=self.repo_manager.on_repository_selected)
+        self.git_toolbar.bind_canvas(self.graph_canvas.canvas)
 
         self.status_frame = ttk.Frame(self.main_frame)
         self.status_frame.grid(row=3, column=0, sticky='ew', pady=(25, 0))
@@ -397,6 +407,7 @@ class MainWindow:
         self.close_button.config(text=t('close_repo'))
         self.refresh_button.config(text=t('refresh'))
         self.logout_button.config(text=t('logout_github'))
+        self.git_toolbar.update_texts()
 
         # Update status
         if not self.repo_manager.git_repo:
@@ -440,6 +451,7 @@ class MainWindow:
 
         # Kratší delay pro rychlejší response, ale stále zajistit že je obsah vykreslen
         self.root.after(50, lambda: self._resize_window_for_content(commits))
+        self.git_toolbar.refresh_state()
 
     def show_graph(self, commits):
         # Skrýt přepínač jazyka a přepínač tématu
@@ -482,6 +494,44 @@ class MainWindow:
 
         # Zobrazit Refresh tlačítko
         self.refresh_button.grid(row=0, column=2, sticky='e', padx=(10, 0))
+        self.git_toolbar.refresh_state()
+
+    def close_repository_clicked(self):
+        """Tlačítko „Zavřít repo“: u dočasného klonu s nenahranou prací se napřed zeptá."""
+        if self.confirm_discard_temp_clone():
+            self.show_repository_selection()
+
+    def on_window_close(self):
+        if self.confirm_discard_temp_clone():
+            self.root.destroy()
+
+    def confirm_discard_temp_clone(self) -> bool:
+        """True = zavřít. Dočasný klon se zavřením smaže, i s commity, které nejsou na serveru."""
+        rm = self.repo_manager
+        if not (rm.is_cloned_repo and rm.git_repo):
+            return True
+        actions = self.git_toolbar.actions
+        ops = None
+        try:
+            ops = actions.open_operations()
+            if ops is None:
+                return True
+            unpushed = ops.unpushed_count()
+            changes = len(ops.status())
+        except Exception as e:
+            logger.warning(f"Failed to check temp clone before closing: {e}")
+            return True
+        finally:
+            actions.close_operations(ops)
+        if not unpushed and not changes:
+            return True
+        lines = []
+        if unpushed:
+            lines.append(t('close_temp_unpushed', unpushed))
+        if changes:
+            lines.append(t('close_temp_changes', changes))
+        return messagebox.askyesno(t('close_temp_title'), t('close_temp_text', '\n'.join(lines)),
+                                   icon='warning', default='no', parent=self.root)
 
     def show_repository_selection(self):
         # Reset GraphDrawer state to clear column widths and cached data
@@ -489,6 +539,7 @@ class MainWindow:
             self.graph_canvas.graph_drawer.reset()
 
         # Close repository and cleanup temp files
+        self.git_toolbar.reset()
         self.repo_manager.close_repository()
 
         # Zobrazit přepínač jazyka a tématu zpět

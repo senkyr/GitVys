@@ -164,6 +164,27 @@ class GitOperations:
             return UpstreamState(branch=branch, upstream=upstream)
         return UpstreamState(branch=branch, upstream=upstream, ahead=ahead, behind=behind)
 
+    def unpushed_count(self) -> int:
+        """Commity místních větví, které nejsou na žádném serveru (po zavření dočasného klonu by zmizely)."""
+        return self._count_args('--branches', '--not', '--remotes')
+
+    def refs_at(self, commit: str) -> List[str]:
+        """Větve, které ukazují na commit: místní jménem, ze serveru bez předpony ``origin/``."""
+        output = self.git.for_each_ref('--points-at', commit, '--format=%(refname)',
+                                       'refs/heads', f'refs/remotes/{REMOTE_NAME}')
+        names = []
+        remote_prefix = f'refs/remotes/{REMOTE_NAME}/'
+        for ref in output.splitlines():
+            if ref.startswith('refs/heads/'):
+                name = ref[len('refs/heads/'):]
+            elif ref.startswith(remote_prefix):
+                name = ref[len(remote_prefix):]
+            else:
+                continue
+            if name and name != 'HEAD' and name not in names:
+                names.append(name)
+        return names
+
     def _upstream_of(self, branch: str) -> Optional[str]:
         """Upstream větve, nebo ``origin/<branch>``, existuje-li (žák ho nemusí mít nastavený)."""
         try:
@@ -398,6 +419,12 @@ class GitOperations:
     def _count(self, revision_range: str) -> int:
         try:
             return int(self.git.rev_list('--count', revision_range).strip() or 0)
+        except (GitCommandError, ValueError):
+            return 0
+
+    def _count_args(self, *args) -> int:
+        try:
+            return int(self.git.rev_list('--count', *args).strip() or 0)
         except (GitCommandError, ValueError):
             return 0
 
