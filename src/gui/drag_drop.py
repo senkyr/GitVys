@@ -15,6 +15,9 @@ logger = get_logger(__name__)
 
 
 class DragDropFrame(ttk.Frame):
+    # Naposledy zvolená složka pro klon (předvyplní se v dialogu URL do konce běhu aplikace)
+    last_clone_parent = None
+
     def __init__(self, parent, on_drop_callback=None):
         super().__init__(parent)
         self.on_drop_callback = on_drop_callback
@@ -291,7 +294,32 @@ class DragDropFrame(ttk.Frame):
         # Tooltip pro paste tlačítko
         self._create_tooltip(paste_button, t('paste_tooltip'))
 
+        # Kam naklonovat: prázdné = dočasný klon jen na prohlížení
+        target_label = ttk.Label(dialog, text=t('clone_target_label'))
+        target_label.pack(padx=MARGIN, anchor='w')
+        target_frame = ttk.Frame(dialog)
+        target_frame.pack(padx=MARGIN, pady=(2, MARGIN), fill='x')
+        target_entry = ttk.Entry(target_frame)
+        target_entry.pack(side='left', fill='x', expand=True, padx=(0, 5))
+        if DragDropFrame.last_clone_parent:
+            target_entry.insert(0, DragDropFrame.last_clone_parent)
+        browsing = [False]
+
+        def browse_target():
+            browsing[0] = True
+            try:
+                folder = filedialog.askdirectory(parent=dialog, title=t('clone_target_label'),
+                                                 initialdir=target_entry.get().strip() or None)
+            finally:
+                browsing[0] = False
+            if folder:
+                target_entry.delete(0, 'end')
+                target_entry.insert(0, os.path.normpath(folder))
+
+        ttk.Button(target_frame, text=t('browse'), command=browse_target).pack(side='left')
+
         result = [None]
+        target_result = [None]
 
         # Setup "soft modal" behavior
         parent = self.winfo_toplevel()
@@ -320,6 +348,11 @@ class DragDropFrame(ttk.Frame):
                 dialog.destroy()
                 return
 
+            if browsing[0]:
+                # Výběr složky má vlastní okno, focus mu nebrat
+                dialog.after(100, maintain_focus)
+                return
+
             # Získat aktuální widget s focusem
             current_focus = dialog.focus_displayof()
 
@@ -345,6 +378,7 @@ class DragDropFrame(ttk.Frame):
 
         def on_ok():
             result[0] = entry.get()
+            target_result[0] = target_entry.get().strip() or None
             cleanup_and_close()
 
         def on_cancel():
@@ -393,17 +427,26 @@ class DragDropFrame(ttk.Frame):
         dialog.wait_window()
 
         if result[0] and result[0].strip():
-            self.process_url(result[0].strip())
+            self.process_url(result[0].strip(), target_result[0])
 
-    def process_url(self, url: str):
-        """Zpracuje URL repozitáře - klonuje do temp složky."""
+    def process_url(self, url: str, clone_parent: str = None):
+        """Zpracuje URL repozitáře - klonuje do ``clone_parent``, bez ní do temp složky."""
         if not self._is_git_url(url):
             messagebox.showerror(t('error'), t('invalid_url'))
             return
 
+        if clone_parent:
+            if not os.path.isdir(clone_parent):
+                messagebox.showerror(t('error'), t('invalid_folder'))
+                return
+            DragDropFrame.last_clone_parent = clone_parent
+
         if self.on_drop_callback:
             # Callback dostane URL místo cesty - main_window to rozpozná
-            self.on_drop_callback(url)
+            if clone_parent:
+                self.on_drop_callback(url, clone_parent)
+            else:
+                self.on_drop_callback(url)
 
     def process_folder(self, folder_path):
         if not os.path.isdir(folder_path):

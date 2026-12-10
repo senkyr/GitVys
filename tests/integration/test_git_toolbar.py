@@ -232,3 +232,49 @@ def test_closing_temp_clone_with_unpushed_commit_asks(window, pair):
         assert window.confirm_discard_temp_clone() is False
     assert '1' in ask.call_args[0][1]
     rm.is_cloned_repo = False
+
+
+def test_clone_into_chosen_folder_stays_after_close(window, pair, tmp_path):
+    remote, _, _ = pair
+    parent = tmp_path / 'moje-projekty'
+    parent.mkdir()
+    rm = window.repo_manager
+    rm.clone_repository(str(remote), str(parent))
+    pump(window, lambda: rm.git_repo is not None)
+    target = parent / 'remote'
+    assert (target / '.git').is_dir()
+    assert rm.is_cloned_repo is False and rm.temp_clones == []
+    assert rm.git_repo.repo_path == str(target)
+
+    # Trvalý klon se při zavření neptá a nemaže
+    (target / 'rozpracováno.txt').write_text('x\n', encoding='utf-8')
+    assert window.confirm_discard_temp_clone() is True
+    window.show_repository_selection()
+    assert (target / 'rozpracováno.txt').exists()
+
+
+def test_clone_into_nonempty_folder_is_refused(window, pair, tmp_path):
+    remote, _, _ = pair
+    parent = tmp_path / 'p'
+    (parent / 'remote').mkdir(parents=True)
+    (parent / 'remote' / 'cizí.txt').write_text('x', encoding='utf-8')
+    window.repo_manager.clone_repository(str(remote), str(parent))
+    assert window.errors and 'cizí.txt' not in str(window.errors)
+    assert sorted(p.name for p in (parent / 'remote').iterdir()) == ['cizí.txt']
+
+
+def test_url_dialog_passes_clone_folder(tmp_path):
+    from unittest.mock import MagicMock
+    from gui.drag_drop import DragDropFrame
+    frame = MagicMock()
+    frame._is_git_url.return_value = True
+    callback = MagicMock()
+    frame.on_drop_callback = callback
+    DragDropFrame.process_url(frame, 'https://github.com/a/b.git', str(tmp_path))
+    callback.assert_called_once_with('https://github.com/a/b.git', str(tmp_path))
+    assert DragDropFrame.last_clone_parent == str(tmp_path)
+    DragDropFrame.last_clone_parent = None
+
+    callback.reset_mock()
+    DragDropFrame.process_url(frame, 'https://github.com/a/b.git')
+    callback.assert_called_once_with('https://github.com/a/b.git')

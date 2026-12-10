@@ -8,6 +8,7 @@ repozitáře mohlo přepsat graf nového.
 """
 
 import atexit
+import re
 import os
 import threading
 
@@ -113,7 +114,7 @@ class RepositoryManager:
     # Výběr repozitáře
     # ------------------------------------------------------------------
 
-    def on_repository_selected(self, repo_path: str):
+    def on_repository_selected(self, repo_path: str, clone_parent: str = None):
         """
         Entry point for loading repository - detects URL vs local path.
 
@@ -122,6 +123,8 @@ class RepositoryManager:
 
         Args:
             repo_path: Local filesystem path or Git URL
+            clone_parent: U URL složka, do které se má trvale naklonovat
+                (None = dočasný klon jen na prohlížení)
         """
         text = (repo_path or '').strip()
 
@@ -130,7 +133,10 @@ class RepositoryManager:
                 logger.warning("Rejected untrusted Git URL")
                 self.parent.show_error(t('invalid_url'))
                 return
-            self.clone_repository(text)
+            if clone_parent:
+                self.clone_repository(text, clone_parent)
+            else:
+                self.clone_repository(text)
             return
 
         if not os.path.isdir(text):
@@ -175,13 +181,32 @@ class RepositoryManager:
     # Klonování
     # ------------------------------------------------------------------
 
-    def clone_repository(self, url: str):
+    @staticmethod
+    def repo_name_from_url(url: str) -> str:
+        repo_name = re.split(r'[/\\:]', url.rstrip('/\\'))[-1]
+        if repo_name.endswith('.git'):
+            repo_name = repo_name[:-4]
+        return repo_name
+
+    def clone_repository(self, url: str, clone_parent: str = None):
         """
-        Klonuje online repozitář do temp složky.
+        Klonuje online repozitář: do ``clone_parent/<jméno repozitáře>`` (trvalý
+        pracovní klon), nebo bez ``clone_parent`` do dočasné složky, která se
+        smaže při zavření.
 
         Args:
             url: Git repository URL
+            clone_parent: Složka pro trvalý klon (None = dočasný klon)
         """
+        repo_name = self.repo_name_from_url(url)
+
+        target = None
+        if clone_parent:
+            target = os.path.join(clone_parent, repo_name)
+            if os.path.exists(target) and (not os.path.isdir(target) or os.listdir(target)):
+                self.parent.show_error(t('clone_target_exists', target))
+                return
+
         # Zavřít předchozí repo a smazat VŠECHNY staré temp klony (nejen current)
         self._close_current_repo()
         if self.temp_clones:
@@ -189,15 +214,13 @@ class RepositoryManager:
                 self._cleanup_single_clone(old_clone)
         self.current_temp_clone = None
 
-        # Vytvořit temp složku
-        temp_dir = self.temp_area.new_clone_dir()
-        self.temp_clones.append(temp_dir)
-
-        # Extrahovat název repo z URL pro zobrazení
-        repo_name = url.rstrip('/').split('/')[-1].split(':')[-1]
-        if repo_name.endswith('.git'):
-            repo_name = repo_name[:-4]
-        self.display_name = repo_name  # Uložit reálný název pro pozdější zobrazení
+        if target is None:
+            # Vytvořit temp složku
+            target = self.temp_area.new_clone_dir()
+            self.temp_clones.append(target)
+            self.display_name = repo_name  # Uložit reálný název pro pozdější zobrazení
+        else:
+            self.display_name = None  # Trvalý klon se zobrazí jako lokální složka
 
         self.parent.update_status(t('cloning', repo_name))
         self._start_progress()
@@ -205,7 +228,7 @@ class RepositoryManager:
         generation = self._next_generation()
         thread = threading.Thread(
             target=self._clone_worker,
-            args=(url, temp_dir, generation),
+            args=(url, target, generation, clone_parent is None),
             daemon=True
         )
         thread.start()
@@ -308,7 +331,7 @@ class RepositoryManager:
             if not token_from_storage:
                 self.token_storage.save_token(token)
 
-    def _clone_worker(self, url: str, path: str, generation: int = None):
+    def _clone_worker(self, url: str, path: str, generation: int = None, temporary: bool = True):
         """
         Worker thread pro klonování repozitáře (přihlášení viz _run_with_github_auth).
 
@@ -316,6 +339,7 @@ class RepositoryManager:
             url: Git repository URL
             path: Local path to clone to
             generation: Číslo operace (None = aktuální)
+            temporary: Dočasný klon (smaže se při zavření) / trvalý klon do zvolené složky
         """
         if generation is None:
             generation = self._generation
@@ -325,14 +349,44 @@ class RepositoryManager:
                 url, lambda token: self._clone(url, path, token), generation,
                 auth_status=t('cloning_with_auth'), logout_message=t('logout_cancelled_clone'),
             )
-            self._post(generation, self._on_clone_complete, path)
+            if temporary:
+                self._post(generation, self._on_clone_complete, path)
+            else:
+                self._post(generation, self._on_permanent_clone_complete, path)
 
         except Exception as e:
             message = redact_secrets(str(e))
             logger.warning(f"Cloning failed: {message}")
-            # Temp složku smazat vždy, chybu ukázat jen u aktuální operace
-            self._post_always(self._cleanup_single_clone, path)
+            if temporary:
+                # Temp složku smazat vždy, chybu ukázat jen u aktuální operace
+                self._post_always(self._cleanup_single_clone, path)
+            else:
+                # Trvalý klon: smazat jen to, co nedokončený klon založil (složka
+                # byla před klonem prázdná nebo neexistovala, viz clone_repository)
+                self._post_always(self._remove_failed_clone, path)
             self._post(generation, self.parent.show_error, t('error_cloning', message))
+
+    @staticmethod
+    def _remove_failed_clone(path: str):
+        try:
+            if os.path.isdir(path):
+                rmtree_force(path)
+        except Exception as e:
+            logger.warning(f"Failed to remove failed clone {path}: {e}")
+
+    def _on_permanent_clone_complete(self, path: str):
+        """Trvalý klon je hotový: dál se s ním pracuje jako s místní složkou."""
+        self.is_cloned_repo = False
+        self.is_remote_loaded = False
+        self.current_temp_clone = None
+        self.parent.update_status(t('loading_cloned'))
+
+        thread = threading.Thread(
+            target=self.load_repository,
+            args=(path, self._generation),
+            daemon=True
+        )
+        thread.start()
 
     def _request_token_from_user(self):
         """Z pracovního vlákna otevře OAuth dialog v hlavním vlákně a počká na výsledek."""
