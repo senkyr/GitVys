@@ -70,12 +70,17 @@ GitVys/
 │   │   ├── graph_canvas.py # Canvas component for rendering commit graph
 │   │   ├── drag_drop.py   # Drag & drop operations for repository folders
 │   │   ├── auth_dialog.py # OAuth authorization dialog
+│   │   ├── git_actions.py # Runs operations in threads, pull/push through the GitHub sign-in (v1.7.0)
+│   │   ├── changes_dialog.py # "Změny a commit" dialog (stage lists, message, commit author)
+│   │   ├── branch_dialog.py  # "Větve" dialog (switch, create)
 │   │   └── ui_components/ # UI component modules
 │   │       ├── language_switcher.py  # Language switching with flags
 │   │       ├── theme_switcher.py     # Theme switching with icons
-│   │       └── stats_display.py      # Repository statistics display
+│   │       ├── stats_display.py      # Repository statistics display
+│   │       └── git_toolbar.py        # Toolbar Změny/Větev/Pull/Push, graph context menu (v1.7.0)
 │   ├── repo/              # Git operations (refactored v1.5.0)
 │   │   ├── repository.py  # GitRepository facade (281 lines)
+│   │   ├── operations.py  # Operations that change the repo: stage, commit, branches, pull, push (v1.7.0)
 │   │   ├── head.py        # HEAD state: current branch / detached / unborn
 │   │   ├── parsers/       # Parsing components
 │   │   │   ├── commit_parser.py    # Parses commits from Git repo
@@ -186,6 +191,18 @@ The main data structures:
 - Branch point and merge point hashes
 - List of commits in the merge branch
 
+### Operations (v1.7.0)
+
+`repo/operations.py` (`GitOperations`) holds every operation that changes the repository; it calls the git CLI through `repo.git` and never touches widgets. User-facing failures raise `GitOperationError(key, detail)`; the GUI turns the key into text with `op_<key>` translations (`gui/git_actions.describe_error`), because the language can change meanwhile.
+
+- **Stage/commit:** `git status --porcelain=v1 -z --untracked-files=all` parsed into `FileChange`; unstage uses `git rm --cached` before the first commit. Commit author: `identity()` reads `git var GIT_AUTHOR_IDENT`, `set_local_identity()` writes only `--local` config (shared Windows accounts must not inherit a global identity).
+- **Branches:** `create_branch` validates with `git check-ref-format --branch`; `switch_branch` switches to a local branch or creates a tracking branch for `origin/<name>`. Errors "would be overwritten" become `switch_local_changes` with the file list.
+- **Pull:** fetch, then fast-forward; a diverged branch is merged (`--no-ff --no-edit`) when it merges cleanly, a conflicting merge is aborted (`pull_conflict`) so the repo stays as before. Conflict resolution is out of scope.
+- **Push:** current branch to `origin`, `--set-upstream` when it has no upstream; non-fast-forward → `push_rejected` (advice: pull first). No force push. Auth errors are re-raised as `GitCommandError` so `_run_with_github_auth` can retry with the token.
+- **GUI:** `GitActions.run(work, network=...)` runs one operation at a time (`busy`) in a daemon thread on its own `Repo` instance (the graph loader may read the repo concurrently) and refreshes the graph afterwards; `network=True` checks `is_trusted_git_url` for the remote and goes through `_run_with_github_auth`. `GitActions.query` is a read-only variant for the toolbar state (no busy flag, no status text).
+- **Clone into a folder:** `clone_repository(url, clone_parent)` clones into `clone_parent/<repo name>` (must be empty or missing) and then treats it as a local repository; without `clone_parent` it is a temp clone as before. Closing a temp clone with unpushed commits (`unpushed_count`: `--branches --not --remotes`) or changes asks first (`MainWindow.confirm_discard_temp_clone`, also on window close).
+- **Tests:** `tests/integration/test_operations.py` (bare remote in tmp, two clones) and `tests/integration/test_git_toolbar.py` (real `MainWindow`). Results from worker threads reach Tk only while `mainloop` runs, so GUI tests pump with `root.after(ms, root.quit); root.mainloop()`, not `root.update()`. They replace `is_trusted_git_url` (the test remote is a local path) and `messagebox` (a modal dialog would hang the test).
+
 ### Threading
 
 Repository loading, cloning and refresh run in daemon threads (`RepositoryManager`). Rules:
@@ -199,7 +216,7 @@ Repository loading, cloning and refresh run in daemon threads (`RepositoryManage
 - The token never goes into a URL: it is passed to git as `http.https://github.com/.extraHeader` via `GIT_CONFIG_COUNT/KEY/VALUE` env vars (`auth/git_credentials.py`, requires Git 2.31+).
 - The token is used only for `https://github.com` (`can_use_github_token`). URL validation (`is_trusted_git_url`) is enforced in `RepositoryManager`, not only in the drop dialog.
 - GitHub access is controlled only by the app's sign-in: the first, token-less clone attempt uses `build_git_clone_env(url)`, which empties Git's credential helper list for `https://github.com` and `http://github.com` (`credential.<url>.helper` via `GIT_CONFIG_*`) and, for GitHub HTTP(S) URLs, sets an empty `GIT_ASKPASS` and `GCM_INTERACTIVE=never`; the token attempt disables helpers and askpass too. Other hosts keep Git's own credentials. Not covered: SSH URLs (user's SSH key), `_netrc`, credentials written in the user's git config (`http.extraHeader`, `url.*.insteadOf`), Git older than 2.31.
-- The app runs two network operations, clone and fetch (`git fetch --prune origin` behind the "Načíst remote" button; refresh/F5 does not fetch). Both go through `RepositoryManager._run_with_github_auth(url, operation, ...)`, which holds the whole sign-in sequence (token-less attempt → stored token → OAuth dialog → save after success, logout epoch check). Any new network operation (push, pull) must go through it too, with the env from `RepositoryManager._git_env`. Fetch is refused for a remote URL that fails `is_trusted_git_url` - the URL comes from the opened repository's config; a failed fetch shows the last fetched state with a warning (`MainWindow.show_warning`).
+- The app runs four network operations: clone, fetch (`git fetch --prune origin` behind the "Načíst remote" button; refresh/F5 does not fetch), pull and push (`GitActions` with `network=True`). All go through `RepositoryManager._run_with_github_auth(url, operation, ...)`, which holds the whole sign-in sequence (token-less attempt → stored token → OAuth dialog → save after success, logout epoch check). Any new network operation must go through it too, with the env from `RepositoryManager._git_env`. Fetch, pull and push are refused for a remote URL that fails `is_trusted_git_url` - the URL comes from the opened repository's config; a failed fetch shows the last fetched state with a warning (`MainWindow.show_warning`).
 - Stored token: DPAPI-encrypted on Windows, 0600 file elsewhere; legacy plaintext is migrated on load.
 - Sign-out: the "Odhlásit GitHub" button in the status bar (`MainWindow.logout_github` → `RepositoryManager.logout()`) deletes the stored token and bumps `_auth_epoch`. The clone worker remembers the epoch at the moment it obtained its token; if it changed, the finished clone is discarded and the token is not saved (check and save happen under `_auth_lock`). The token lives nowhere else in the process, and it is not revoked on GitHub (that needs the OAuth App's client secret).
 - Error messages shown to the user or logged go through `redact_secrets`.

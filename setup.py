@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="git-visualizer",
-    version="1.6.1",
+    version="1.7.0",
     description="Simple Git repository visualizer for students",
     author="Git Visualizer Team",
     packages=find_packages(where='src'),

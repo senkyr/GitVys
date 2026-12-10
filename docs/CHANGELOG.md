@@ -4,6 +4,28 @@ Všechny významné změny v tomto projektu.
 
 Formát vychází z [Keep a Changelog](https://keepachangelog.com/cs/1.0.0/).
 
+## [1.7.0] - 2026-12-10
+
+GitVys už repozitář jen nezobrazuje, ale umí v něm i pracovat: commit, větve, pull a push. Je to základ náhrady GitKrakenu pro žáky. Řešení konfliktů, stash, revert a rebase zatím neumí.
+
+### Added
+
+- **Lišta operací** pod názvem repozitáře: „Změny“ (s počtem změněných souborů), „Větev…“, „Pull“ a „Push“. U Pull a Push ukazuje, kolik commitů je ke stažení (↓) a k odeslání (↑) podle naposledy staženého stavu serveru, vpravo je aktuální větev.
+- **Dialog „Změny a commit“**: vlevo změněné soubory, vpravo soubory připravené ke commitu (stage). Soubor se přesouvá tlačítky nebo dvojklikem, jde přesunout i všechno najednou. Pak zpráva a Commit (Ctrl+Enter). Do commitu jde jen to, co je vpravo. Dialog otevře i dvojklik na řádek WIP v grafu.
+- **Autor commitů**: dialog ukazuje, pod kým se commituje, a autor jde změnit. Chybí-li, dialog si jméno a e-mail před commitem vyžádá. Zapisuje se jen do nastavení repozitáře, ne do globálního nastavení Gitu, aby ho na sdíleném účtu Windows nezdědil další žák.
+- **Větve**: dialog „Větve“ přepne na větev (i na větev, která je jen na serveru: založí místní, která ji sleduje) a založí novou větev z místa, kde uživatel stojí. Pravé tlačítko na řádku grafu nabídne „Založit větev z tohoto commitu“ a přepnutí na větve, které na commit ukazují.
+- **Pull**: stáhne změny z `origin` a začlení je do aktuální větve. Bez vlastních commitů posune větev (fast-forward). Rozešla-li se větev se serverem, sloučí ji (merge commit), pokud to jde bez konfliktu. Při konfliktu sloučení zruší a repozitář nechá jako před pullem, řešení konfliktů zatím GitVys neumí.
+- **Push**: pošle aktuální větev do `origin`. Větvi, která na serveru ještě není, nastaví sledování (`-u`). Má-li server novější commity, push odmítne s radou udělat napřed Pull. Force-push aplikace neumí.
+- **Klon do zvolené složky**: dialog „Otevřít online repozitář“ má pole „Kam naklonovat“. Klon tam zůstane jako běžná pracovní složka (žák v ní pracuje i v editoru). Prázdné pole znamená dočasný klon jen na prohlížení, jako dosud.
+
+### Security
+
+- Pull a push používají stejné přihlášení jako klon a „Načíst remote“: ke GitHubu jen přihlášení v aplikaci, token jen pro `https://github.com`, jen povolení hosté. Účet bez práva zápisu dostane srozumitelnou chybu místo nového přihlašovacího dialogu.
+
+### Changed
+
+- Zavření dočasného klonu (tlačítko „Zavřít repo“ i zavření okna), ve kterém jsou commity, které nejsou na serveru, nebo neuložené změny, se napřed zeptá. Dočasný klon se zavřením smaže a práce by se ztratila.
+
 ## [1.6.1] - 2026-11-25
 
 ### Security
